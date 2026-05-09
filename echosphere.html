@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fractal PVP - Squad Battle</title>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <style>
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;height:100vh;background:linear-gradient(135deg,#1e3c72,#2a5298);color:white;overflow:hidden;touch-action:manipulation}
+        #game{display:flex;flex-direction:column;height:100vh;max-width:1200px;margin:0 auto}
+        .header{position:relative;height:60px;background:rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-size:1.5rem;font-weight:700}
+        #roomCode{background:#4f46e5;padding:0.5rem 1rem;border-radius:20px;font-family:monospace}
+        #qrCode{position:absolute;right:1rem;width:50px;height:50px}
+        .game-area{display:flex;flex:1}
+        .panel{background:rgba(255,255,255,0.1);backdrop-filter:blur(20px);border-radius:20px;margin:1rem;border:1px solid rgba(255,255,255,0.2)}
+        #drawPanel{width:30%;padding:1rem;display:flex;flex-direction:column}
+        #canvas{width:100%;height:300px;background:#222;border-radius:12px;cursor:pointer;touch-action:none}
+        .controls{padding:1rem 0}
+        button{width:100%;padding:1rem;margin:0.25rem 0;background:linear-gradient(135deg,#10b981,#059669);color:white;border:none;border-radius:12px;font-weight:600;cursor:pointer;font-size:1rem}
+        button:hover{background:#059669}
+        button:disabled{opacity:0.5;cursor:not-allowed}
+        #battleArea{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;padding:1rem}
+        .player{opacity:0.5;transition:all 0.3s}
+        .player.ready{opacity:1;border:3px solid #10b981}
+        .player.yours{border-color:#3b82f6}
+        .fractal-canvas{width:100%;height:200px;background:#111;border-radius:12px;position:relative;overflow:hidden}
+        .player-name{font-weight:600;margin-bottom:0.5rem}
+        .status{font-size:0.9rem;opacity:0.8}
+        #countdown{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:4rem;font-weight:900;color:#10b981}
+        @media(max-width:768px){#drawPanel{width:100%;order:2}#battleArea{order:1;grid-template-columns:1fr 1fr}#canvas{height:200px}}
+    </style>
+</head>
+<body>
+    <div id="game">
+        <div class="header">
+            <div>Fractal PVP</div>
+            <div id="roomCode"></div>
+            <canvas id="qrCode"></canvas>
+        </div>
+        <div class="game-area">
+            <div id="drawPanel" class="panel">
+                <h3>Draw Your Fractal</h3>
+                <canvas id="canvas"></canvas>
+                <div class="controls">
+                    <button id="clearBtn">🗑️ Clear</button>
+                    <button id="readyBtn" disabled>✅ Ready</button>
+                </div>
+                <div id="drawInfo">Draw something cool!</div>
+            </div>
+            <div id="battleArea" class="panel"></div>
+        </div>
+        <div id="countdown"></div>
+    </div>
+
+    <script>
+        // === YOUR FIREBASE CONFIG HERE ===
+        const firebaseConfig = {
+            // REPLACE WITH YOUR CONFIG FROM FIREBASE CONSOLE
+            apiKey: "AIzaSyAgX0gQTzsVc7pQVB1ex6w6Kna5KanAcR8",
+            authDomain: "fractal-pvp.firebaseapp.com",
+            projectId: "fractal-pvp",
+            storageBucket: "fractal-pvp.firebasestorage.app",
+            messagingSenderId: "390568830105",
+            appId: "1:390568830105:web:b9a59093b66de2b616c408",
+            measurementId: "G-XHLTEJKNT9"
+        };
+        
+        // Initialize Firebase
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+        
+        // Game state
+        let roomId = location.hash.slice(1) || 'room-'+Math.random().toString(36).slice(2,7);
+        let playerId = 'p'+Math.random().toString(36).slice(2,7);
+        let drawing = [], isDrawing = false, fractalData = null, gamePhase = 'draw';
+        let players = {};
+        
+        // Canvas setup
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const W = canvas.width = 400; const H = canvas.height = 300;
+        
+        // Resize canvas
+        function resizeCanvas() {
+            const rect = canvas.getBoundingClientRect();
+            canvas.width = rect.width * window.devicePixelRatio;
+            canvas.height = rect.height * window.devicePixelRatio;
+            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        }
+        resizeCanvas(); window.addEventListener('resize', resizeCanvas);
+        
+        // Drawing
+        function getPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: ((e.clientX || e.touches[0].clientX) - rect.left) * (W/rect.width),
+                y: ((e.clientY || e.touches[0].clientY) - rect.top) * (H/rect.height)
+            };
+        }
+        
+        canvas.addEventListener('mousedown', startDraw); canvas.addEventListener('mousemove', draw);
+        canvas.addEventListener('mouseup', stopDraw); canvas.addEventListener('touchstart', startDraw);
+        canvas.addEventListener('touchmove', draw); canvas.addEventListener('touchend', stopDraw);
+        
+        function startDraw(e) {
+            e.preventDefault(); isDrawing = true;
+            const pos = getPos(e); drawing = [{x:pos.x,y:pos.y}];
+        }
+        
+        function draw(e) {
+            if(!isDrawing) return;
+            e.preventDefault();
+            const pos = getPos(e);
+            drawing.push({x:pos.x,y:pos.y});
+            renderDrawing();
+        }
+        
+        function stopDraw() { isDrawing = false; }
+        
+        function renderDrawing() {
+            ctx.clearRect(0,0,W,H);
+            ctx.strokeStyle = '#4f46e5'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+            if(drawing.length > 0) {
+                ctx.beginPath(); ctx.moveTo(drawing[0].x, drawing[0].y);
+                for(let i=1; i<drawing.length; i++) {
+                    ctx.lineTo(drawing[i].x, drawing[i].y);
+                }
+                ctx.stroke();
+            }
+        }
+        
+        // Fractal generation
+        function generateFractal(shape) {
+            if(shape.length < 3) return null;
+            const centerX = shape.reduce((a,b)=>a+b.x,0)/shape.length;
+            const centerY = shape.reduce((a,b)=>a+b.y,0)/shape.length;
+            const complexity = shape.length * Math.sin(shape.length * 0.1);
+            return {
+                points: shape,
+                center: {x:centerX, y:centerY},
+                complexity: Math.max(1, complexity),
+                health: 100,
+                scale: 1,
+                rotation: 0
+            };
+        }
+        
+        // Clear drawing
+        document.getElementById('clearBtn').onclick = () => {
+            drawing = []; renderDrawing(); fractalData = null;
+            document.getElementById('readyBtn').disabled = true;
+        };
+        
+        // Ready button
+        document.getElementById('readyBtn').onclick = () => {
+            if(drawing.length > 2) {
+                fractalData = generateFractal(drawing);
+                syncPlayer();
+            }
+        };
+        
+        // Firebase sync
+        function syncPlayer() {
+            const roomRef = db.ref('rooms/'+roomId);
+            roomRef.child(playerId).set({
+                drawing: drawing,
+                fractal: fractalData,
+                ready: !!fractalData,
+                name: 'Player ' + playerId.slice(0,4),
+                timestamp: firebase.database.ServerValue.TIMESTAMP
+            });
+        }
+        
+        // Listen for room updates
+        db.ref('rooms/'+roomId).on('value', (snap) => {
+            const data = snap.val() || {};
+            players = data;
+            updatePlayers();
+            checkStartGame();
+        });
+        
+        // Update player panels
+        function updatePlayers() {
+            const battleArea = document.getElementById('battleArea');
+            battleArea.innerHTML = '';
+            Object.entries(players).forEach(([id, player]) => {
+                const div = document.createElement('div');
+                div.className = 'player ' + (player.ready ? 'ready' : '') + (id===playerId ? ' yours' : '');
+                div.innerHTML = `
+                    <div class="player-name">${player.name || 'Player '+id.slice(0,4)}</div>
+                    <canvas class="fractal-canvas" width="250" height="200"></canvas>
+                    <div class="status">${player.ready ? 'READY' : 'Drawing...'}</div>
+                `;
+                battleArea.appendChild(div);
+                if(player.fractal) {
+                    renderFractal(div.querySelector('.fractal-canvas'), player.fractal);
+                }
+            });
+        }
+        
+        // Render fractal
+        function renderFractal(canvas, fractal) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0,0,canvas.width,canvas.height);
+            
+            ctx.save();
+            ctx.translate(canvas.width/2, canvas.height/2);
+            ctx.scale(fractal.scale, fractal.scale);
+            ctx.rotate(fractal.rotation);
+            
+            // Draw fractal iterations
+            for(let iter=0; iter<3; iter++) {
+                ctx.strokeStyle = `hsl(${iter*60}, 70%, 60%)`;
+                ctx.lineWidth = 2 - iter*0.5;
+                ctx.beginPath();
+                fractal.points.forEach((p,i) => {
+                    const angle = (i / fractal.points.length) * Math.PI * 2;
+                    const radius = fractal.complexity * 0.1 * (1 + iter * 0.5);
+                    const x = Math.cos(angle) * radius;
+                    const y = Math.sin(angle) * radius;
+                    if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+                });
+                ctx.closePath();
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+        
+        // Check if game can start
+        function checkStartGame() {
+            const readyCount = Object.values(players).filter(p => p.ready).length;
+            document.getElementById('readyBtn').disabled = !drawing.length || fractalData;
+            
+            if(readyCount >= 2 && gamePhase === 'draw') {
+                startCountdown();
+            }
+        }
+        
+        // Countdown
+        function startCountdown() {
+            gamePhase = 'countdown';
+            let time = 3;
+            const cd = document.getElementById('countdown');
+            const interval = setInterval(() => {
+                cd.textContent = time;
+                cd.style.display = 'block';
+                time--;
+                if(time < 0) {
+                    clearInterval(interval);
+                    cd.style.display = 'none';
+                    startBattle();
+                }
+            }, 1000);
+        }
+        
+        // Battle phase (simplified)
+        function startBattle() {
+            gamePhase = 'battle';
+            // Animate fractals fighting
+            Object.entries(players).forEach(([id, player]) => {
+                if(player.fractal) {
+                    // Simple battle animation
+                    let scale = player.fractal.scale;
+                    const battleAnim = setInterval(() => {
+                        scale += 0.02;
+                        player.fractal.scale = scale;
+                        syncPlayer();
+                        if(scale > 2) clearInterval(battleAnim);
+                    }, 50);
+                }
+            });
+            setTimeout(() => {
+                // Winner = most complex fractal
+                const winner = Object.entries(players).reduce((a, [id, p]) => 
+                    (!a[1] || p.fractal.complexity > a[1].fractal.complexity) ? [id, p] : a
+                );
+                alert(`Winner: ${winner[1].name}! Complexity: ${Math.round(winner[1].fractal.complexity)}`);
+            }, 5000);
+        }
+        
+        // UI Setup
+        window.location.hash = roomId;
+        document.getElementById('roomCode').textContent = roomId.toUpperCase();
+        
+        // Auto-sync drawing
+        setInterval(() => {
+            if(drawing.length > 0 && !fractalData) syncPlayer();
+        }, 1000);
+        
+        // QR Code (simple)
+        const qrCanvas = document.getElementById('qrCode');
+        const qrCtx = qrCanvas.getContext('2d');
+        qrCanvas.width = 50; qrCanvas.height = 50;
+        qrCtx.fillStyle = '#4f46e5';
+        for(let i=0; i<5; i++) for(let j=0; j<5; j++) {
+            if(Math.random()>0.5) {
+                qrCtx.fillRect(i*10, j*10, 8, 8);
+            }
+        }
+        
+        console.log('Fractal PVP Ready! Room:', roomId);
+    </script>
+</body>
+</html>
